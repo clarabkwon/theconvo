@@ -1,5 +1,11 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 
+function isUsableSecret(value?: string) {
+  if (!value) return false
+  const trimmed = value.trim()
+  return trimmed.length > 0 && trimmed !== '[SENSITIVE]' && !trimmed.includes('[SENSITIVE]')
+}
+
 function supabaseUrl() {
   return process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL
 }
@@ -9,13 +15,13 @@ function supabaseServiceRoleKey() {
 }
 
 export function hasSupabaseConfig() {
-  return Boolean(supabaseUrl() && supabaseServiceRoleKey())
+  return isUsableSecret(supabaseUrl()) && isUsableSecret(supabaseServiceRoleKey())
 }
 
 export function getSupabaseAdmin(): SupabaseClient | null {
   const url = supabaseUrl()
   const key = supabaseServiceRoleKey()
-  if (!url || !key) return null
+  if (!isUsableSecret(url) || !isUsableSecret(key)) return null
 
   return createClient(url, key, {
     auth: {

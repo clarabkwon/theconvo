@@ -1,9 +1,11 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { get, put } from '@vercel/blob'
 import { findSong, INITIAL_MEMORIES, type Memory, type Song } from '@/lib/memories'
 import { hasSupabaseConfig, requireSupabaseAdmin } from '@/lib/supabase-server'
 
 const STORE_PATH = path.join(process.cwd(), 'data', 'planted-memories.json')
+const BLOB_PATH = 'planted-memories.json'
 
 type PlantedRow = {
   id: string
@@ -29,6 +31,18 @@ type DbPlantedRow = {
 
 function useSupabaseStore() {
   return hasSupabaseConfig()
+}
+
+function hasBlobConfig() {
+  const token = process.env.BLOB_READ_WRITE_TOKEN?.trim()
+  return Boolean(token && token !== '[SENSITIVE]')
+}
+
+function isUnreachableStore(error: unknown) {
+  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  return /fetch failed|ENOTFOUND|ECONNREFUSED|getaddrinfo|Could not resolve|certificate|aborted|TypeError/i.test(
+    message,
+  )
 }
 
 function parsePlanted(raw: string): PlantedRow[] {
@@ -98,11 +112,34 @@ async function insertPlantedInSupabase(row: PlantedRow) {
   }
 }
 
+async function readPlantedFromBlob(): Promise<PlantedRow[]> {
+  const result = await get(BLOB_PATH, { access: 'private', useCache: false })
+  if (!result) return []
+  const raw = await new Response(result.stream).text()
+  return parsePlanted(raw)
+}
+
+async function writePlantedToBlob(rows: PlantedRow[]) {
+  await put(BLOB_PATH, JSON.stringify(rows, null, 2) + '\n', {
+    access: 'private',
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    contentType: 'application/json',
+  })
+}
+
 async function readPlanted(): Promise<PlantedRow[]> {
-  if (useSupabaseStore()) return readPlantedFromSupabase()
+  if (useSupabaseStore()) {
+    try {
+      return await readPlantedFromSupabase()
+    } catch (error) {
+      if (!isUnreachableStore(error) || !hasBlobConfig()) throw error
+    }
+  }
+  if (hasBlobConfig()) return readPlantedFromBlob()
   if (process.env.VERCEL) {
     throw new Error(
-      'Supabase is not configured on Vercel. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in your project settings, run supabase/planted-memories.sql in Supabase, then redeploy.',
+      'The live memory store is unreachable. Restore Supabase or connect a Vercel Blob store, then redeploy.',
     )
   }
   return readPlantedFromFile()
@@ -110,12 +147,22 @@ async function readPlanted(): Promise<PlantedRow[]> {
 
 async function appendPlanted(row: PlantedRow) {
   if (useSupabaseStore()) {
-    await insertPlantedInSupabase(row)
+    try {
+      await insertPlantedInSupabase(row)
+      return
+    } catch (error) {
+      if (!isUnreachableStore(error) || !hasBlobConfig()) throw error
+    }
+  }
+  if (hasBlobConfig()) {
+    const planted = await readPlantedFromBlob()
+    planted.push(row)
+    await writePlantedToBlob(planted)
     return
   }
   if (process.env.VERCEL) {
     throw new Error(
-      'Supabase is not configured on Vercel. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in your project settings, run supabase/planted-memories.sql in Supabase, then redeploy.',
+      'The live memory store is unreachable. Restore Supabase or connect a Vercel Blob store, then redeploy.',
     )
   }
   const planted = await readPlantedFromFile()
